@@ -1,0 +1,13 @@
+# Local personal configuration (contains personal hotspot SSID & campus domains)
+dualnet.config.json
+
+# Backups (CRITICAL: contains Clash profiles, subscription URLs/tokens, node passwords & API secrets!)
+backups/
+
+# Runtime logs & state (contains local IPs, usernames, SSIDs & visited domains)
+logs/
+*.log
+*.bak
+*.tmp
+.DS_Store
+Thumbs.db

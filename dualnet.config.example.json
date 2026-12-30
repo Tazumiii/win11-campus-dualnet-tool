@@ -1,0 +1,21 @@
+{
+  "allowedSsids": [
+    "MyPhoneHotspot"
+  ],
+  "wifiAdapterName": "",
+  "campusAdapterName": "",
+  "extraCampusDomains": [],
+  "clashDataDir": "",
+  "mihomoExePath": "C:\\Program Files\\Clash Verge\\verge-mihomo.exe",
+  "mixedPort": 7897,
+  "controllerHost": "127.0.0.1",
+  "controllerPort": 9097,
+  "pollIntervalMs": 1500,
+  "autoRecoverOnWhitelist": true,
+  "autoDisconnectNonWhitelistWifi": true,
+  "autoStartInTray": true,
+  "disableTunMode": true,
+  "disableSubscriptionAutoUpdate": true,
+  "toastAlerts": true,
+  "beepOnAlert": true
+}
