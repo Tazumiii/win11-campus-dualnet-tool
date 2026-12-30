@@ -723,7 +723,8 @@ $monitorScript = {
             if ($gType -eq 'Selector') {
                 $now = [string](Get-SafePropValue -Obj $g -PropName 'now' -Default '')
                 $all = @(Get-SafePropValue -Obj $g -PropName 'all' -Default @())
-                if ($all -contains 'REJECT') { $map[$prop.Name] = $now }
+                # Do NOT snapshot or block groups already set to campus DIRECT (keep Bilibili/Steam working!)
+                if (($all -contains 'REJECT') -and ($now -notin @('DIRECT', '🔌 有线校园网直连'))) { $map[$prop.Name] = $now }
             }
         }
         if ($map.Count -gt 0 -and -not (Test-Path -LiteralPath $Path)) {
@@ -770,15 +771,16 @@ $monitorScript = {
                     $gType = [string](Get-SafePropValue -Obj $g -PropName 'type' -Default '')
                     $gAll = @(Get-SafePropValue -Obj $g -PropName 'all' -Default @())
                     $gNow = [string](Get-SafePropValue -Obj $g -PropName 'now' -Default '')
-                    if ($gType -eq 'Selector' -and ($gAll -contains 'REJECT') -and ($gNow -ne 'REJECT')) {
+                    # Keep groups already pointing to DIRECT / 🔌 有线校园网直连 untouched so domestic apps stay online!
+                    if ($gType -eq 'Selector' -and ($gAll -contains 'REJECT') -and ($gNow -notin @('REJECT', 'DIRECT', '🔌 有线校园网直连'))) {
                         $r = Set-MihomoGroupProxy -ClashInfo $ClashInfo -GroupName $prop.Name -TargetProxy 'REJECT'
                         if ($r.Ok) { $switched++ }
                     }
                 }
-                [void](Close-MihomoAllConnections -ClashInfo $ClashInfo)
+                [void](Close-MihomoProxyConnectionsOnly -ClashInfo $ClashInfo)
                 $apiBlocked = $true
                 if (-not $Silent) {
-                    Enqueue-Log -Msg "FAIL-CLOSED 已阻断 ($Reason): $switched 个策略组切为 REJECT 并掐断活跃连接。" -Lvl 'ALERT'
+                    Enqueue-Log -Msg "FAIL-CLOSED 已阻断 ($Reason): $switched 个代理组切为 REJECT 并掐断代理连接（国内有线直连保持畅通）。" -Lvl 'ALERT'
                 }
             }
         }

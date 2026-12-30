@@ -816,6 +816,30 @@ function Close-MihomoAllConnections {
     return Invoke-MihomoApi -ControllerUrl $ClashInfo.ControllerUrl -Secret $ClashInfo.Secret -Path '/connections' -Method 'DELETE' -TimeoutMs 2000
 }
 
+function Close-MihomoProxyConnectionsOnly {
+    param($ClashInfo)
+    # Surgically close ONLY proxy connections so active campus/domestic DIRECT streams stay uninterrupted
+    $listRes = Invoke-MihomoApi -ControllerUrl $ClashInfo.ControllerUrl -Secret $ClashInfo.Secret -Path '/connections' -Method 'GET' -TimeoutMs 1800
+    if (-not $listRes.Ok -or $null -eq $listRes.Data) {
+        return Close-MihomoAllConnections -ClashInfo $ClashInfo
+    }
+    $conns = Get-SafePropValue -Obj $listRes.Data -PropName 'connections' -Default $null
+    if ($null -eq $conns) {
+        return [PSCustomObject]@{ Ok = $true; Closed = 0 }
+    }
+    $closed = 0
+    foreach ($cn in $conns) {
+        $cid = [string](Get-SafePropValue -Obj $cn -PropName 'id' -Default '')
+        $chains = @(Get-SafePropValue -Obj $cn -PropName 'chains' -Default @())
+        $isCampusDirect = ($chains -contains '🔌 有线校园网直连') -or ($chains -contains 'DIRECT')
+        if ($cid -and (-not $isCampusDirect)) {
+            $r = Invoke-MihomoApi -ControllerUrl $ClashInfo.ControllerUrl -Secret $ClashInfo.Secret -Path "/connections/$cid" -Method 'DELETE' -TimeoutMs 1200
+            if ($r.Ok) { $closed++ }
+        }
+    }
+    return [PSCustomObject]@{ Ok = $true; Closed = $closed }
+}
+
 function Set-TrayAutoStartShortcut {
     param([bool]$Enable)
     $startupDir = [Environment]::GetFolderPath('Startup')

@@ -136,6 +136,7 @@ function Build-DualNetJsBlock {
     const subSet = new Set(subDomains.map(function (x) { return String(x || '').toLowerCase(); }));
     const existingRules = Array.isArray(config.rules) ? config.rules : [];
     const rewrittenRules = [];
+    let cnGeositeInserted = false;
 
     for (let i = 0; i < existingRules.length; i++) {
       const raw = existingRules[i];
@@ -145,6 +146,12 @@ function Build-DualNetJsBlock {
         const ruleType = parts[0].trim().toUpperCase();
         const ruleVal = parts[1].trim();
         const target = parts[2].trim();
+        // Insert domain-only GEOSITE,cn right before GEOIP,CN so domestic sites match & work even when hotspot is off!
+        if (!cnGeositeInserted && ruleType === 'GEOIP' && ruleVal.toUpperCase() === 'CN') {
+          rewrittenRules.push('GEOSITE,cn,' + CAMPUS_DIRECT_NAME);
+          rewrittenRules.push('DOMAIN-SUFFIX,cn,' + CAMPUS_DIRECT_NAME);
+          cnGeositeInserted = true;
+        }
         if (target === 'DIRECT') {
           const lowerVal = ruleVal.toLowerCase();
           const isAirportDirect =
@@ -154,11 +161,22 @@ function Build-DualNetJsBlock {
           rewrittenRules.push(parts.join(','));
           continue;
         }
-      } else if (parts.length === 2 && parts[0].trim().toUpperCase() === 'MATCH' && parts[1].trim() === 'DIRECT') {
-        rewrittenRules.push('MATCH,' + CAMPUS_DIRECT_NAME);
-        continue;
+      } else if (parts.length === 2 && parts[0].trim().toUpperCase() === 'MATCH') {
+        if (!cnGeositeInserted) {
+          rewrittenRules.push('GEOSITE,cn,' + CAMPUS_DIRECT_NAME);
+          rewrittenRules.push('DOMAIN-SUFFIX,cn,' + CAMPUS_DIRECT_NAME);
+          cnGeositeInserted = true;
+        }
+        if (parts[1].trim() === 'DIRECT') {
+          rewrittenRules.push('MATCH,' + CAMPUS_DIRECT_NAME);
+          continue;
+        }
       }
       rewrittenRules.push(raw);
+    }
+    if (!cnGeositeInserted) {
+      rewrittenRules.push('GEOSITE,cn,' + CAMPUS_DIRECT_NAME);
+      rewrittenRules.push('DOMAIN-SUFFIX,cn,' + CAMPUS_DIRECT_NAME);
     }
 
     const dedupSet = new Set();
@@ -196,6 +214,8 @@ function Build-DualNetJsBlock {
     const existingPolicy = (config.dns['nameserver-policy'] && typeof config.dns['nameserver-policy'] === 'object')
       ? Object.assign({}, config.dns['nameserver-policy'])
       : {};
+    existingPolicy['geosite:cn'] = 'system';
+    existingPolicy['+.cn'] = 'system';
     existingPolicy['+.edu.cn'] = 'system';
     existingPolicy['+.local'] = 'system';
     existingPolicy['+.lan'] = 'system';
@@ -313,6 +333,7 @@ function Update-ProfilesYamlDisableAutoUpdate {
 function Test-MihomoGeneratedSyntax {
     param(
         [Parameter(Mandatory = $true)][string]$MihomoExePath,
+        [Parameter(Mandatory = $true)][string]$ClashDataDir,
         [Parameter(Mandatory = $true)][string]$WifiIface,
         [string]$CampusIface = '',
         [bool]$BindCampusDirect = $false
@@ -344,6 +365,8 @@ dns:
     - system
   direct-nameserver-follow-policy: true
   nameserver-policy:
+    'geosite:cn': system
+    '+.cn': system
     '+.edu.cn': system
 proxies:
   - name: "🔌 有线校园网直连"
@@ -353,12 +376,13 @@ $campusLine
     type: direct
     interface-name: "$WifiIface"
 rules:
+  - GEOSITE,cn,🔌 有线校园网直连
   - DOMAIN-SUFFIX,edu.cn,🔌 有线校园网直连
   - MATCH,🔌 有线校园网直连
 "@
     Write-Utf8NoBom -Path $tmp -Content $yaml
     try {
-        $out = & $MihomoExePath -t -f $tmp 2>&1
+        $out = & $MihomoExePath -t -d $ClashDataDir -f $tmp 2>&1
         if ($LASTEXITCODE -ne 0) {
             Write-DualNetLog -Message ("Mihomo 语法校验失败: " + ($out -join ' | ')) -Level 'ERROR'
             return $false
@@ -437,7 +461,7 @@ if ($bindCampus) {
     Write-DualNetLog -Message ("模式: 插网线前安全上锁模式 (代理/DNS 100% 锁死在 '{0}'; 有线网卡未接通，暂不强绑断开的有线口，插网线后再运行一次本脚本即可自动绑定有线直连)" -f $wifi.Name) -Level 'WARN'
 }
 
-$syntaxOk = Test-MihomoGeneratedSyntax -MihomoExePath $config.mihomoExePath -WifiIface $wifi.Name -CampusIface $campusName -BindCampusDirect $bindCampus
+$syntaxOk = Test-MihomoGeneratedSyntax -MihomoExePath $config.mihomoExePath -ClashDataDir $clashInfo.ClashDataDir -WifiIface $wifi.Name -CampusIface $campusName -BindCampusDirect $bindCampus
 if (-not $syntaxOk) {
     Write-DualNetLog -Message 'Mihomo 语法校验未通过，已中止写入，未改动任何 Clash 文件。' -Level 'ERROR'
     exit 1

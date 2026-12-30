@@ -31,7 +31,7 @@ function Save-CurrentProxySelections {
         if ($gType -eq 'Selector') {
             $now = [string](Get-SafePropValue -Obj $g -PropName 'now' -Default '')
             $all = @(Get-SafePropValue -Obj $g -PropName 'all' -Default @())
-            if ($all -contains 'REJECT') {
+            if (($all -contains 'REJECT') -and ($now -notin @('DIRECT', '🔌 有线校园网直连'))) {
                 $map[$prop.Name] = $now
             }
         }
@@ -64,15 +64,15 @@ function Invoke-FailClosedBlock {
                 $gType = [string](Get-SafePropValue -Obj $g -PropName 'type' -Default '')
                 $gAll = @(Get-SafePropValue -Obj $g -PropName 'all' -Default @())
                 $gNow = [string](Get-SafePropValue -Obj $g -PropName 'now' -Default '')
-                if ($gType -eq 'Selector' -and ($gAll -contains 'REJECT') -and ($gNow -ne 'REJECT')) {
+                if ($gType -eq 'Selector' -and ($gAll -contains 'REJECT') -and ($gNow -notin @('REJECT', 'DIRECT', '🔌 有线校园网直连'))) {
                     $r = Set-MihomoGroupProxy -ClashInfo $ClashInfo -GroupName $prop.Name -TargetProxy 'REJECT'
                     if ($r.Ok) { $switched++ }
                 }
             }
-            [void](Close-MihomoAllConnections -ClashInfo $ClashInfo)
+            [void](Close-MihomoProxyConnectionsOnly -ClashInfo $ClashInfo)
             $apiBlocked = $true
             if (-not $SilentReassert) {
-                Write-DualNetLog -Message ("已通过 Mihomo 控制接口触发 Fail-Closed: {0} 个策略组切为 REJECT，并掐断所有活跃连接。" -f $switched) -Level 'ALERT'
+                Write-DualNetLog -Message ("已通过 Mihomo 控制接口触发 Fail-Closed: {0} 个代理组切为 REJECT 并掐断代理连接（国内有线直连保持畅通）。" -f $switched) -Level 'ALERT'
             }
         }
     }
