@@ -204,6 +204,7 @@ $xaml = @"
                 <DockPanel>
                     <TextBlock x:Name="TxtWhitelistSummary" Text="白名单热点: --" Foreground="#CBD5E1" FontSize="11.5" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <CheckBox x:Name="ChkSafeTun" Content="安全 TUN 模式" Foreground="#CBD5E1" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,12,0" Cursor="Hand" ToolTip="开启后反重力 Google Drive 插件、命令行等不走系统代理的软件也能安全走手机热点，同时自动排除校园内网与虚拟机网段"/>
                         <CheckBox x:Name="ChkAutoStart" Content="开机静默自启" Foreground="#CBD5E1" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,12,0" Cursor="Hand"/>
                         <Button x:Name="BtnManageWhitelist" Content="修改白名单" Style="{StaticResource MiniBtn}"/>
                     </StackPanel>
@@ -319,7 +320,7 @@ $c = @{}
     'TxtCampusTag', 'TxtCampusName', 'TxtCampusIp',
     'TxtApiTag', 'TxtTunState', 'TxtGuardState',
     'BtnOneClickStart', 'BtnOneClickRollback',
-    'TxtWhitelistSummary', 'ChkAutoStart', 'BtnManageWhitelist',
+    'TxtWhitelistSummary', 'ChkSafeTun', 'ChkAutoStart', 'BtnManageWhitelist',
     'LeakBanner', 'TxtLeakSummary', 'TxtSocketStats',
     'TxtCampusConnCount', 'TxtCampusSpeed', 'LstCampusLive',
     'TxtProxyConnCount', 'TxtProxySpeed', 'LstProxyLive',
@@ -376,6 +377,7 @@ function Refresh-WhitelistSummary {
     $c['TxtWhitelistSummary'].Text = '白名单热点: ' + $(if ($list.Count -gt 0) { $list -join '、' } else { '(空)' })
     $startupLnk = Join-Path ([Environment]::GetFolderPath('Startup')) '双网分流防泄漏助手.lnk'
     $c['ChkAutoStart'].IsChecked = (Test-Path -LiteralPath $startupLnk)
+    $c['ChkSafeTun'].IsChecked = (-not [bool]$cfg.disableTunMode)
 }
 
 # System Tray Icon (custom assets\tray.ico with fallback)
@@ -492,12 +494,22 @@ function Apply-SnapshotToUi {
         $c['TxtApiTag'].Text = 'API 离线'
         $c['TxtApiTag'].Foreground = Set-BrushColor '#FBBF24'
     }
-    if ($Snap.TunUp) {
-        $c['TxtTunState'].Text = 'TUN 开启中（点一键启动）'
-        $c['TxtTunState'].Foreground = Set-BrushColor '#FBBF24'
+    if ($Snap.WantSafeTun) {
+        if ($Snap.TunUp) {
+            $c['TxtTunState'].Text = '安全 TUN 已开启（全应用分流）'
+            $c['TxtTunState'].Foreground = Set-BrushColor '#34D399'
+        } else {
+            $c['TxtTunState'].Text = '安全 TUN 待生效（点一键启动）'
+            $c['TxtTunState'].Foreground = Set-BrushColor '#FBBF24'
+        }
     } else {
-        $c['TxtTunState'].Text = 'TUN 已关闭（方案 A）'
-        $c['TxtTunState'].Foreground = Set-BrushColor '#34D399'
+        if ($Snap.TunUp) {
+            $c['TxtTunState'].Text = 'TUN 开启中（点一键启动关闭）'
+            $c['TxtTunState'].Foreground = Set-BrushColor '#FBBF24'
+        } else {
+            $c['TxtTunState'].Text = 'TUN 已关闭（纯系统代理）'
+            $c['TxtTunState'].Foreground = Set-BrushColor '#34D399'
+        }
     }
     $c['TxtGuardState'].Text = $Snap.GuardDetail
 
@@ -1023,15 +1035,17 @@ $monitorScript = {
             $leakLevel = 'WARN'
             $leakBannerText = '⚠️ 请点击「一键启动双网分流」以启用并核验双网隔离'
             $socketStatsText = "热点外连: $wifiSockCount | 有线外连: $campusSockCount"
+            $wantSafeTun = (-not [bool]$cfg.disableTunMode)
+            $tunMismatch = ($wantSafeTun -and (-not $tunUp)) -or ((-not $wantSafeTun) -and $tunUp)
             if ($SharedState.IsBlocked) {
                 $leakLevel = 'BLOCKED'
                 $leakBannerText = "🔒 Fail-Closed 阻断生效中（$($SharedState.BlockReason)）· 代理泄漏: 0"
             } elseif (-not $SharedState.GuardEnabled) {
                 $leakLevel = 'WARN'
                 $leakBannerText = '⚪ 当前为已回滚/未守护状态（请勿在插着校园网线时未守护翻墙）'
-            } elseif ($tunUp -or (-not $apiCheck.Ok)) {
+            } elseif ($tunMismatch -or (-not $apiCheck.Ok)) {
                 $leakLevel = 'WARN'
-                $leakBannerText = '⚠️ 检测到 TUN 未关闭或控制接口离线，请点击「🚀 一键启动双网分流」'
+                $leakBannerText = '⚠️ 模式尚未同步生效或控制接口离线，请点击「🚀 一键启动双网分流」'
             } elseif ($campusUp -and $proxyConnCount -gt 0 -and $wifiSockCount -eq 0 -and $campusSockCount -gt 0 -and $campusConnCount -eq 0) {
                 $leakLevel = 'BLOCKED'
                 $leakBannerText = '🚨 检测到异常：代理外连未出现在热点源 IP，请立刻检查或重新一键启动！'
@@ -1059,6 +1073,7 @@ $monitorScript = {
                     MetricHealthy     = $metricHealthy
                     ApiOk             = [bool]$apiCheck.Ok
                     TunUp             = $tunUp
+                    WantSafeTun       = $wantSafeTun
                     GuardDetail       = $guardDetail
                     LeakLevel         = $leakLevel
                     LeakBannerText    = $leakBannerText
@@ -1279,6 +1294,19 @@ $c['BtnManageWhitelist'].Add_Click({
     })
     $dlg.FindName('DlgClose').Add_Click({ $dlg.Close() })
     [void]$dlg.ShowDialog()
+})
+
+$c['ChkSafeTun'].Add_Click({
+    $enTun = [bool]$c['ChkSafeTun'].IsChecked
+    $cfgNow = Get-DualNetConfig
+    $cfgNow.disableTunMode = (-not $enTun)
+    Save-DualNetConfig -Config $cfgNow
+    $shared.ForcePollNow = $true
+    if ($enTun) {
+        Append-GuiLog -Message '已勾选【安全 TUN 模式】（自动排除私网/校内/虚拟机网段），请点「🚀 一键启动双网分流」使其生效。' -Level 'OK'
+    } else {
+        Append-GuiLog -Message '已切回【纯系统代理模式（关闭 TUN）】，请点「🚀 一键启动双网分流」使其生效。' -Level 'INFO'
+    }
 })
 
 $c['ChkAutoStart'].Add_Click({

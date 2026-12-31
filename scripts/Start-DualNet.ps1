@@ -15,6 +15,8 @@ function Build-DualNetJsBlock {
         [Parameter(Mandatory = $true)][string]$WifiIface,
         [string]$CampusIface = '',
         [bool]$BindCampusDirect = $false,
+        [bool]$EnableSafeTun = $false,
+        [string[]]$CampusDnsServers = @(),
         [string[]]$ExtraCampusDomains = @(),
         [string[]]$SubscriptionDomains = @()
     )
@@ -23,6 +25,8 @@ function Build-DualNetJsBlock {
         wifiIface           = $WifiIface
         campusIface         = $CampusIface
         bindCampusDirect    = $BindCampusDirect
+        enableSafeTun       = $EnableSafeTun
+        campusDnsServers    = @($CampusDnsServers | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique)
         extraCampusDomains  = @($ExtraCampusDomains | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique)
         subscriptionDomains = @($SubscriptionDomains | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique)
     }
@@ -214,23 +218,74 @@ function Build-DualNetJsBlock {
     const existingPolicy = (config.dns['nameserver-policy'] && typeof config.dns['nameserver-policy'] === 'object')
       ? Object.assign({}, config.dns['nameserver-policy'])
       : {};
-    existingPolicy['geosite:cn'] = 'system';
-    existingPolicy['+.cn'] = 'system';
-    existingPolicy['+.edu.cn'] = 'system';
-    existingPolicy['+.local'] = 'system';
-    existingPolicy['+.lan'] = 'system';
-    existingPolicy['www.msftconnecttest.com'] = 'system';
-    existingPolicy['www.msftncsi.com'] = 'system';
-    existingPolicy['captive.apple.com'] = 'system';
+    const campusCnDns = BIND_CAMPUS
+      ? ['223.5.5.5#' + CAMPUS_IFACE, '119.29.29.29#' + CAMPUS_IFACE]
+      : ['system'];
+    const rawCampusDns = Array.isArray(__DUALNET_CFG.campusDnsServers) ? __DUALNET_CFG.campusDnsServers : [];
+    const campusInternalDns = (BIND_CAMPUS && rawCampusDns.length > 0)
+      ? rawCampusDns.map(function (ip) { return ip + '#' + CAMPUS_IFACE; })
+      : ['system'];
+
+    existingPolicy['geosite:cn'] = campusCnDns;
+    existingPolicy['+.cn'] = campusCnDns;
+    existingPolicy['+.edu.cn'] = campusInternalDns;
+    existingPolicy['+.local'] = campusInternalDns;
+    existingPolicy['+.lan'] = campusInternalDns;
+    existingPolicy['www.msftconnecttest.com'] = campusInternalDns;
+    existingPolicy['www.msftncsi.com'] = campusInternalDns;
+    existingPolicy['captive.apple.com'] = campusInternalDns;
     for (let i = 0; i < extraCampus.length; i++) {
       const d = String(extraCampus[i] || '').trim();
-      if (d) existingPolicy['+.' + d] = 'system';
+      if (d) existingPolicy['+.' + d] = campusInternalDns;
     }
     config.dns['nameserver-policy'] = existingPolicy;
 
-    // Ensure direct-nameserver uses campus/system DNS only for explicit DIRECT targets
-    config.dns['direct-nameserver'] = ['system'];
+    // Ensure direct-nameserver uses campus wired DNS for explicit DIRECT targets (zero TUN loop, works with hotspot off)
+    config.dns['direct-nameserver'] = campusCnDns;
     config.dns['direct-nameserver-follow-policy'] = true;
+
+    // 5. Optional Safe Anti-Leak TUN hardening (excludes campus/LAN/VM subnets & captive portals)
+    if (__DUALNET_CFG.enableSafeTun) {
+      if (!config.tun || typeof config.tun !== 'object') {
+        config.tun = {};
+      }
+      config.tun.enable = true;
+      config.tun['auto-route'] = true;
+      config.tun['strict-route'] = false;
+      config.tun['auto-detect-interface'] = true;
+      config.tun['dns-hijack'] = ['any:53'];
+      config.tun['route-exclude-address'] = [
+        '10.0.0.0/8',
+        '172.16.0.0/12',
+        '192.168.0.0/16',
+        '100.64.0.0/10',
+        '169.254.0.0/16',
+        '224.0.0.0/4',
+      ];
+
+      const baseFilters = Array.isArray(config.dns['fake-ip-filter']) ? config.dns['fake-ip-filter'].slice() : [];
+      const mustFilters = [
+        '*.lan',
+        '*.local',
+        '*.edu.cn',
+        'www.msftconnecttest.com',
+        'www.msftncsi.com',
+        'captive.apple.com',
+        'time.*.com',
+        'ntp.*.com',
+        'localhost.ptlogin2.qq.com',
+      ];
+      for (let i = 0; i < extraCampus.length; i++) {
+        const d = String(extraCampus[i] || '').trim();
+        if (d) mustFilters.push('*.' + d);
+      }
+      for (let i = 0; i < mustFilters.length; i++) {
+        if (baseFilters.indexOf(mustFilters[i]) === -1) {
+          baseFilters.push(mustFilters[i]);
+        }
+      }
+      config.dns['fake-ip-filter'] = baseFilters;
+    }
 
     return config;
   }
@@ -282,9 +337,8 @@ function Update-VergeYamlSurgical {
     $raw = [System.IO.File]::ReadAllText($VergeYamlPath, [System.Text.Encoding]::UTF8)
     $orig = $raw
 
-    if ($DisableTun) {
-        $raw = [System.Text.RegularExpressions.Regex]::Replace($raw, '(?m)^enable_tun_mode:\s*.*$', 'enable_tun_mode: false')
-    }
+    $tunVal = if ($DisableTun) { 'false' } else { 'true' }
+    $raw = [System.Text.RegularExpressions.Regex]::Replace($raw, '(?m)^enable_tun_mode:\s*.*$', "enable_tun_mode: $tunVal")
     $raw = [System.Text.RegularExpressions.Regex]::Replace($raw, '(?m)^enable_system_proxy:\s*.*$', 'enable_system_proxy: true')
     $raw = [System.Text.RegularExpressions.Regex]::Replace($raw, '(?m)^enable_external_controller:\s*.*$', 'enable_external_controller: true')
 
@@ -461,19 +515,23 @@ if ($bindCampus) {
     Write-DualNetLog -Message ("模式: 插网线前安全上锁模式 (代理/DNS 100% 锁死在 '{0}'; 有线网卡未接通，暂不强绑断开的有线口，插网线后再运行一次本脚本即可自动绑定有线直连)" -f $wifi.Name) -Level 'WARN'
 }
 
+$enableSafeTun = (-not [bool]$config.disableTunMode)
+$campusDnsList = if ($campus -and $campus.DnsServers) { @($campus.DnsServers | Where-Object { $_ -and $_ -notmatch '^198\.18\.' }) } else { @() }
+
 $syntaxOk = Test-MihomoGeneratedSyntax -MihomoExePath $config.mihomoExePath -ClashDataDir $clashInfo.ClashDataDir -WifiIface $wifi.Name -CampusIface $campusName -BindCampusDirect $bindCampus
 if (-not $syntaxOk) {
     Write-DualNetLog -Message 'Mihomo 语法校验未通过，已中止写入，未改动任何 Clash 文件。' -Level 'ERROR'
     exit 1
 }
 
-$jsBlock = Build-DualNetJsBlock -WifiIface $wifi.Name -CampusIface $campusName -BindCampusDirect $bindCampus -ExtraCampusDomains $config.extraCampusDomains -SubscriptionDomains $subDomains
+$jsBlock = Build-DualNetJsBlock -WifiIface $wifi.Name -CampusIface $campusName -BindCampusDirect $bindCampus -EnableSafeTun $enableSafeTun -CampusDnsServers $campusDnsList -ExtraCampusDomains $config.extraCampusDomains -SubscriptionDomains $subDomains
 Update-ScriptJsFile -ScriptJsPath $clashInfo.ScriptJs -DualNetBlock $jsBlock
-Write-DualNetLog -Message ("已无损更新全局扩展脚本（保留原有 AI/Antigravity 分流）: {0}" -f $clashInfo.ScriptJs) -Level 'OK'
+Write-DualNetLog -Message ("已无损更新全局扩展脚本（保留原有 AI/Antigravity 分流，安全 TUN={0}）: {1}" -f $enableSafeTun, $clashInfo.ScriptJs) -Level 'OK'
 
 $vergeChanged = Update-VergeYamlSurgical -VergeYamlPath $clashInfo.VergeYaml -DisableTun ([bool]$config.disableTunMode) -ExtraCampusDomains $config.extraCampusDomains
 if ($vergeChanged) {
-    Write-DualNetLog -Message '已更新 verge.yaml（关闭 TUN、开启系统代理、开启仅本机 127.0.0.1:9097 控制接口、补充校内域名绕过）。' -Level 'OK'
+    $tunMsg = if ($enableSafeTun) { '开启安全防泄漏 TUN（已排除私网/校内/虚拟机网段）' } else { '关闭 TUN（纯系统代理）' }
+    Write-DualNetLog -Message ("已更新 verge.yaml（{0}、开启系统代理、开启仅本机 127.0.0.1:9097 控制接口、补充校内域名绕过）。" -f $tunMsg) -Level 'OK'
 }
 
 $profileChanged = $false

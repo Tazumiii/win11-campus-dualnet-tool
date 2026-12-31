@@ -65,10 +65,24 @@ if ($campus -and $campus.Status -eq 'Up' -and $campus.ValidIPv4) {
     Report-Check 'WARN' 'USB 有线校园网状态' ("当前未插网线或未获取 IP ($(if ($campus) { "$($campus.Name)=$($campus.Status)" } else { '未检测到' }))")
 }
 
-if ($adapters.MetaTun -and $adapters.MetaTun.Status -eq 'Up') {
-    Report-Check 'WARN' 'TUN 虚拟网卡状态' '检测到 Meta Tunnel 仍处于开启状态（请重启 Clash Verge Rev 使其按方案 A 关闭）'
+$wantSafeTun = (-not [bool]$config.disableTunMode)
+if ($wantSafeTun) {
+    if ($adapters.MetaTun -and $adapters.MetaTun.Status -eq 'Up') {
+        $hasExclude = (Test-Path -LiteralPath $clashInfo.ClashRuntimeYaml) -and ((Get-Content -LiteralPath $clashInfo.ClashRuntimeYaml -Encoding UTF8) -match 'route-exclude-address')
+        if ($hasExclude) {
+            Report-Check 'PASS' '安全防泄漏 TUN 模式' 'Meta Tunnel 已开启，且已配置 route-exclude-address 排除内网/校内/虚拟机网段'
+        } else {
+            Report-Check 'WARN' '安全防泄漏 TUN 模式' 'Meta Tunnel 已开启，但尚未检测到 route-exclude-address（请重启 Clash 生效）'
+        }
+    } else {
+        Report-Check 'WARN' '安全防泄漏 TUN 模式' '配置已启用安全 TUN，但 Meta Tunnel 尚未启动（请重启 Clash Verge Rev 生效）'
+    }
 } else {
-    Report-Check 'PASS' 'TUN 虚拟网卡状态' '已关闭（符合方案 A 纯系统代理零侵入架构）'
+    if ($adapters.MetaTun -and $adapters.MetaTun.Status -eq 'Up') {
+        Report-Check 'WARN' 'TUN 虚拟网卡状态' '检测到 Meta Tunnel 仍处于开启状态（请重启 Clash Verge Rev 使其按方案 A 关闭）'
+    } else {
+        Report-Check 'PASS' 'TUN 虚拟网卡状态' '已关闭（符合方案 A 纯系统代理零侵入架构）'
+    }
 }
 
 $activeProfile = Get-ActiveProfileInfo -ProfilesYamlPath $clashInfo.ProfilesYaml
